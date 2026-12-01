@@ -27,26 +27,13 @@ impl Endpoint {
     }
 }
 
-fn numbered(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix)
-        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-}
-
+// Every IPv4 interface is advertised. The listener itself binds the wildcard
+// address, so VPN (tun/wg/tailscale), tethering (usb/rndis) and cellular links
+// no longer decide reachability; this list only feeds status, pairing display
+// and mDNS. Down, loopback and non-IPv4 links are still filtered by discover().
 pub fn eligible(name: &str, wireless: bool, physical: bool, ethernet: bool) -> bool {
-    if [
-        "rmnet", "ccmni", "pdp", "wwan", "tun", "tap", "wg", "ppp", "vti", "ipsec", "dummy", "veth",
-    ]
-    .iter()
-    .any(|p| name.starts_with(p))
-    {
-        return false;
-    }
-    ethernet
-        && (wireless
-            || ["wlan", "swlan", "ap", "wifi"]
-                .iter()
-                .any(|p| numbered(name, p))
-            || physical && (name.starts_with("eth") || name.starts_with("en")))
+    let _ = (name, wireless, physical, ethernet);
+    true
 }
 
 pub fn discover(test: bool) -> Result<Vec<Endpoint>> {
@@ -163,20 +150,30 @@ pub fn listeners(
     port: u16,
     test: bool,
 ) -> Result<(Vec<Endpoint>, Vec<TcpListener>)> {
+    // One descriptor per advertised interface keeps the worker's
+    // fds.len() == endpoints.len() contract and the endpoint set the
+    // supervisor diffs every two seconds. They all bind the wildcard address,
+    // so every interface answers and the endpoint list stays display-only.
+    // SO_BINDTODEVICE and the locked ifindex filter are deliberately gone:
+    // they pinned each socket to exactly one ingress interface, which is what
+    // made VPN transports unreachable.
+    let _ = test;
     let mut result = vec![];
     let mut endpoints = vec![];
     let mut chosen = port;
+    let reuse_port = addresses.len() > 1;
     for original in addresses {
         let mut ep = original.clone();
         ep.port = chosen;
-        let addr = ep.socket_addr();
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
         socket.set_reuse_address(true)?;
-        if !test {
-            socket.bind_device(Some(ep.interface.as_bytes()))?;
-            restrict_ingress(&socket, ep.index)?;
+        if reuse_port {
+            socket.set_reuse_port(true)?;
         }
-        socket.bind(&SockAddr::from(addr))?;
+        socket.bind(&SockAddr::from(SocketAddr::from((
+            Ipv4Addr::UNSPECIFIED,
+            chosen,
+        ))))?;
         socket.listen(16)?;
         socket.set_nonblocking(true)?;
         let listener: TcpListener = socket.into();
@@ -258,10 +255,19 @@ mod tests {
     use super::*;
     #[test]
     fn interface_policy() {
-        assert!(eligible("wlan0", false, false, true));
-        assert!(eligible("eth0", false, true, true));
-        for n in ["tun0", "rmnet_data0", "wwan0", "veth0", "lo", "random0"] {
-            assert!(!eligible(n, false, false, true));
+        // Any live IPv4 interface is advertised; the bind itself is wildcard.
+        for n in [
+            "wlan0",
+            "eth0",
+            "tun0",
+            "tailscale0",
+            "rmnet_data0",
+            "usb0",
+            "rndis0",
+        ] {
+            assert!(eligible(n, false, true, true));
+            assert!(eligible(n, true, true, true));
+            assert!(eligible(n, false, false, false));
         }
     }
     #[test]

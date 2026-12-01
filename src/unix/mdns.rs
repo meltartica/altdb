@@ -15,13 +15,11 @@ pub fn sockets(endpoints: &[Endpoint], test: bool) -> Result<(Vec<Endpoint>, Vec
     if test {
         return Ok((vec![], vec![]));
     }
-    let mut seen = BTreeSet::new();
-    let mut specs = vec![];
-    let mut sockets = vec![];
-    for ep in endpoints {
-        if !seen.insert(ep.index) {
-            continue;
-        }
+    // A VPN or cellular interface advertises an IPv4 address that frequently
+    // cannot carry multicast (point-to-point tun, rmnet). Failing to join the
+    // group there must not abort the whole service, so one unusable interface
+    // is skipped instead of propagating.
+    fn open(ep: &Endpoint) -> Result<UdpSocket> {
         let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 5353));
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_reuse_address(true)?;
@@ -34,8 +32,19 @@ pub fn sockets(endpoints: &[Endpoint], test: bool) -> Result<(Vec<Endpoint>, Vec
         socket.set_multicast_ttl_v4(255)?;
         socket.set_multicast_loop_v4(false)?;
         socket.set_nonblocking(true)?;
-        specs.push(ep.clone());
-        sockets.push(socket.into());
+        Ok(socket.into())
+    }
+    let mut seen = BTreeSet::new();
+    let mut specs = vec![];
+    let mut sockets = vec![];
+    for ep in endpoints {
+        if !seen.insert(ep.index) {
+            continue;
+        }
+        if let Ok(socket) = open(ep) {
+            specs.push(ep.clone());
+            sockets.push(socket);
+        }
     }
     Ok((specs, sockets))
 }

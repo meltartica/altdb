@@ -748,22 +748,39 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
                     {
                         network_check = Instant::now();
                         match network::discover(test) {
-                            Ok(addresses) if addresses.is_empty() => {
-                                d.stop("waiting_network", "Waiting for Wi-Fi, hotspot or Ethernet")
-                            }
                             Ok(addresses) => {
-                                let changed = d.bundle.as_ref().is_none_or(|b| {
-                                    let mut old = b
-                                        .endpoints
-                                        .iter()
-                                        .filter_map(|e| e.tcp().cloned())
-                                        .collect::<Vec<_>>();
-                                    for ep in &mut old {
-                                        ep.port = 0;
+                                // The listeners bind the wildcard address, so the
+                                // interface set no longer affects the sockets: it
+                                // only changes the addresses shown in status. A
+                                // rebind here would drop the worker and every live
+                                // transport on a cell handover, so an existing
+                                // bundle is refreshed in place instead.
+                                if d.bundle.is_some() {
+                                    if let Some(bundle) = d.bundle.as_mut() {
+                                        if let Some(port) = bundle
+                                            .endpoints
+                                            .iter()
+                                            .find_map(|e| e.tcp().map(|t| t.port))
+                                        {
+                                            bundle.endpoints = addresses
+                                                .iter()
+                                                .map(|a| {
+                                                    socket::Endpoint::Tcp(network::Endpoint {
+                                                        interface: a.interface.clone(),
+                                                        index: a.index,
+                                                        address: a.address,
+                                                        port,
+                                                    })
+                                                })
+                                                .collect();
+                                        }
                                     }
-                                    old != addresses
-                                });
-                                if changed {
+                                } else if addresses.is_empty() {
+                                    d.stop(
+                                        "waiting_network",
+                                        "Waiting for Wi-Fi, hotspot or Ethernet",
+                                    )
+                                } else {
                                     d.stop("starting", "Network changed; starting service");
                                     if d.start(&addresses).is_err() {
                                         let reason = "Cannot bind port or publish mDNS; check port availability and interface permissions";
@@ -792,7 +809,7 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
         // IPC and CLI requests wake immediately; the timeout bounds property,
         // configuration and service-lifetime checks while otherwise idle.
         unsafe {
-            libc::poll(ready.as_mut_ptr(), ready.len() as _, 50);
+            libc::poll(ready.as_mut_ptr(), ready.len() as _, 200);
         }
     }
     d.stop("disabled", "Service stopped");

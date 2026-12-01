@@ -173,7 +173,10 @@ pub fn run() -> Result<()> {
             events: libc::POLLIN,
             revents: 0,
         };
-        let n = unsafe { libc::poll(&mut pfd, 1, 10) };
+        // Broker traffic wakes the loop immediately; the timeout only bounds
+        // accept polling and connection reaping, so it can stay coarse. 10 ms
+        // meant 100 wakeups per second for an idle daemon.
+        let n = unsafe { libc::poll(&mut pfd, 1, 50) };
         if n < 0 {
             break;
         }
